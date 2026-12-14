@@ -1,0 +1,6 @@
+{
+  "name": "scan-normalizer",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Normalize book and document scan images (natural-order collection, 2D tilt/curvature dewarping, halftone-safe text crispening, and mosquito-noise-free lossless grayscale single/2-in-1 PDF generation)."
+}

@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+settings.json
+settings_used.json
+process_log.txt
+*.pdf
+*.jpg
+*.jpeg
+*.png
+*.avif
+.DS_Store
+Thumbs.db
