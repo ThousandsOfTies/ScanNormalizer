@@ -2,19 +2,46 @@
 name: scan-normalizer
 license: MIT
 description: >-
-  Normalize book and document scan images into clean, compact PDFs: collect and
-  renumber images across subfolders, deskew and dewarp page curvature (spine curl),
-  crisp faded text while preserving gray code boxes and diagrams, and build
-  mosquito-noise-free 4-bit/2-bit lossless grayscale single-page or 2-in-1 spread
-  PDFs. Use when the user asks to clean up, straighten, dewarp, sharpen/crisp,
-  renumber, or convert scanned book pages to PDF.
+  Create searchable Japanese PDFs using local NDLOCR-Lite. Use for PDFの文字認識、
+  透明テキスト、再OCR、PDF24との精度比較, adding text to image-only pages, or
+  normalizing scanned book image folders. Collect and renumber images, deskew
+  and dewarp pages, enhance faded text, and build compact single or spread PDFs.
 ---
 
 # ScanNormalizer
 
-Run the bundled Python CLI [scripts/run.py](./scripts/run.py) to normalize scanned book pages without modifying the original files.
+Use [scripts/run.py](./scripts/run.py) in a separate local output directory. Preserve the original.
+Never upload books to compare OCR. Use the user's existing OCR PDF as a baseline.
+Output text, JSON, logs, and the OCR cache can contain private data. Keep those outside source control.
 
-## Workflow
+## OCR and PDF input
+
+Use Python 3.11 with [requirements-ocr.txt](./requirements-ocr.txt). Prefer the installed
+`~/.cache/scan-normalizer/venv/Scripts/python.exe` on Windows, or the repo's `.venv`.
+If missing, create an isolated environment and install with its Python and `-m pip install -r`.
+The first OCR run downloads model weights. Recognition runs on the CPU locally.
+
+1. Inspect page count, text, orientation and layout. Start with representative PDF pages.
+   `python scripts/run.py --src input.pdf --out sample --name trial --pages 2,6-7`
+   writes a subset **only**. Omit `--pages` to generate the entire file. `--preview N` samples N pages and skips PDF creation.
+2. The default preserves the PDF appearance and skips pages with text. For PDF24 or other
+   invisible text that needs replacing, specify `--ocr redo`. Visible text is preserved.
+   A page containing even a visible page number may be skipped. Never rasterize it silently.
+   Auto splitting recognizes side-by-side scanned pages separately. For one image containing
+   a spread use `--ocr-split ltr` or `rtl`. Use `off` for landscape charts. Default OCR DPI is 200.
+3. Only for explicitly requested image cleanup of a PDF, use `--normalize-pdf` to rasterize.
+   This mode rebuilds page geometry and discards original text, annotations, and links.
+   Choose `--ocr off` for cleanup alone. For image folders add `--ocr` to the workflow below
+   to recognize before downsampling, reusing each result for both layouts.
+4. Check `*_review.csv`, `*_ocr.txt` and `*_ocr.json`. Check sample searches, text positions and
+   renderings in `*_ocr.pdf`. A low line detection score is a review hint, not transcription accuracy.
+   Re-run in the same output folder to reuse unchanged recognized regions. To correct a line,
+   pass `--corrections edits.json` with e.g. `[[5, "食品口ス", "食品ロス"]]`, using a unique match
+   on the original PDF page (or sequential image number for the image pipeline). Choose a new
+   `--name` to preserve the uncorrected output.
+5. For a measured comparison follow [the evaluation procedure](references/ocr-evaluation.md).
+
+## Image folder workflow
 
 1. **Confirm inputs and intent** (ask only what is genuinely ambiguous):
    - `--src`: main body folder (subfolders like `001`..`012` are walked recursively in natural numeric order).

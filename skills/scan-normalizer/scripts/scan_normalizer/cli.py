@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
 
 from . import pipeline
@@ -10,9 +11,18 @@ from .config import Settings
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="ScanNormalizer: normalize book scans and build compact lossless PDFs")
+    ap = argparse.ArgumentParser(description="ScanNormalizer: normalize book scans and build searchable PDFs")
     ap.add_argument("--settings", help="Load settings.json as defaults (CLI flags override)")
-    ap.add_argument("--src", dest="source_dir", help="Main body image folder")
+    ap.add_argument("--src", dest="source_dir", help="Image folder or local PDF file")
+    ap.add_argument("--ocr", nargs="?", const="auto", choices=["off", "auto", "redo"],
+                    help="Recognize images, skip existing text, or redo invisible OCR (PDF default: auto)")
+    ap.add_argument("--ocr-dpi", type=int, help="Rendering DPI for PDF OCR (default: 200)")
+    ap.add_argument("--corrections", help="JSON list of [page, unique original substring, replacement] edits")
+    ap.add_argument("--ocr-split", choices=["auto", "off", "ltr", "rtl"],
+                    help="Read a PDF spread as separate halves in the chosen order")
+    ap.add_argument("--pages", help="PDF input pages, 1-based. Example: 2,4-7. Output only these pages.")
+    ap.add_argument("--normalize-pdf", action="store_true",
+                    help="Rasterize PDF and apply the image pipeline instead of preserving source pages")
     ap.add_argument("--front", dest="front_dir", help="Optional front-matter folder (cover/TOC)")
     ap.add_argument("--out", dest="output_dir", help="Output folder")
     ap.add_argument("--include-avif", action="store_true", help="Include .avif files when collecting")
@@ -36,13 +46,15 @@ def main(argv: list[str] | None = None) -> int:
     for key in (
         "source_dir", "front_dir", "output_dir", "preview_count", "crisp_mode",
         "pdf_dpi", "pdf_gray_levels", "page_width_mm", "pdf_basename",
-        "pdf_title", "pdf_author", "workers",
+        "pdf_title", "pdf_author", "workers", "ocr", "ocr_dpi", "ocr_split", "pages", "corrections",
     ):
         val = getattr(a, key)
         if val is not None:
             setattr(s, key, val)
     if a.include_avif:
         s.include_avif = True
+    if a.normalize_pdf:
+        s.normalize_pdf = True
     if a.no_dewarp:
         s.do_dewarp = False
     if a.no_single:
@@ -64,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         pipeline.run(s, log=lambda m: print(m, flush=True), progress=progress)
-    except ValueError as e:
+    except (ValueError, OSError, subprocess.CalledProcessError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 2
     return 0

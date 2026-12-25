@@ -1,0 +1,2 @@
+ndlocr-lite==2.0.0
+pymupdf>=1.24.2

@@ -1,3 +1,3 @@
-"""ScanNormalizer: book/document scan normalization and compact lossless PDF builder."""
+"""ScanNormalizer: normalize book scans and add searchable text to PDFs."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"

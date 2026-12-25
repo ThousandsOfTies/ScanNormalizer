@@ -1,6 +1,6 @@
 interface:
   display_name: "ScanNormalizer"
-  short_description: "書籍スキャン画像の連番整理・歪み補正・くっきり化・軽量PDF生成"
-  default_prompt: "指定フォルダの書籍スキャン画像を歪み補正・くっきり化して、きれいで軽量なPDF（単ページ／見開き2in1）を作成してください。"
+  short_description: "書籍画像の補正・PDFの日本語OCR・検索可能なPDF作成と精度比較"
+  default_prompt: "$scan-normalizer で指定したPDFや書籍画像をローカルで文字認識し、原本を残して検索できるPDFを作成してください。"
 policy:
   allow_implicit_invocation: true

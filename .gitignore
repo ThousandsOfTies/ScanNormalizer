@@ -15,3 +15,8 @@ process_log.txt
 *.avif
 .DS_Store
 Thumbs.db
+.benchmark/
+_ocr_cache/
+*_ocr.json
+*_ocr.txt
+*_review.csv

@@ -6,12 +6,13 @@ import csv
 import os
 import threading
 import time
+from pathlib import Path
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from typing import Callable
 
 import numpy as np
 
-from . import collect, dewarp, enhance, pdfbuild
+from . import collect, dewarp, enhance, pdfbuild, pdfocr, recognize
 from .config import Settings
 from .imageutil import copy_as_jpeg
 
@@ -44,8 +45,27 @@ def _run_parallel(func, tasks, workers, label, progress: ProgressFn, cancel: thr
 
 def validate(s: Settings) -> list[str]:
     errors = []
-    if not s.source_dir or not os.path.isdir(s.source_dir):
+    src = Path(s.source_dir)
+    is_pdf = src.is_file() and src.suffix.lower() == ".pdf"
+    if not s.source_dir or not (is_pdf or src.is_dir()):
         errors.append(f"source_dir not found: {s.source_dir}")
+    if not s.pdf_basename.strip() or Path(s.pdf_basename).name != s.pdf_basename or s.pdf_basename in (".", ".."):
+        errors.append("Use a file name without a directory for --name")
+    if src.is_dir() and (Path(s.output_dir).resolve() == src.resolve() or
+                         (s.front_dir and Path(s.output_dir).resolve() == Path(s.front_dir).resolve())):
+        errors.append("Choose an output folder separate from the input images")
+    if s.preview_count < 0 or not 72 <= s.ocr_dpi <= 600 or s.pdf_dpi <= 0 or s.page_width_mm <= 0:
+        errors.append("Invalid page size, DPI (OCR range: 72-600) or preview count")
+    if s.ocr not in (None, "auto", "off", "redo") or s.ocr_split not in ("auto", "off", "ltr", "rtl"):
+        errors.append("Invalid OCR mode")
+    if is_pdf and (s.front_dir or (not s.normalize_pdf and s.ocr == "off")):
+        errors.append("For PDF input omit --front and enable OCR or use --normalize-pdf")
+    if not is_pdf and (s.pages or s.normalize_pdf):
+        errors.append("--pages and --normalize-pdf require PDF input")
+    if s.corrections and (s.ocr == "off" or (not is_pdf and not s.ocr)):
+        errors.append("Corrections require OCR")
+    if (not is_pdf or s.normalize_pdf) and s.ocr_split not in ("auto", "off"):
+        errors.append("Forced spread splitting is available only in PDF preservation mode")
     if s.front_dir and not os.path.isdir(s.front_dir):
         errors.append(f"front_dir not found: {s.front_dir}")
     if not s.output_dir:
@@ -81,9 +101,23 @@ def run(s: Settings, log: LogFn, progress: ProgressFn, cancel: threading.Event |
         log_file.flush()
 
     workers = s.resolved_workers()
+    def check_cancel():
+        if cancel.is_set():
+            raise Cancelled()
+
     result = {"pdfs": [], "flagged": []}
     try:
-        pages = collect.plan_pages(s.front_dir, s.source_dir, out, include_avif=s.include_avif)
+        if Path(s.source_dir).is_file() and not s.normalize_pdf:
+            return pdfocr.run_pdf(s, out, s.pdf_basename.strip(), L, check_cancel)
+        base = s.pdf_basename.strip()
+        if s.normalize_pdf:
+            for suffix in ("_single.pdf", "_2in1.pdf"):
+                if (Path(out)/(base+suffix)).resolve() == Path(s.source_dir).resolve():
+                    raise ValueError("Output would overwrite the input PDF")
+            L("Rasterizing selected PDF pages. The new PDF will not retain original text, links, or annotations.")
+            pages = pdfocr.rasterize(s, out, check_cancel)
+        else:
+            pages = collect.plan_pages(s.front_dir, s.source_dir, out, include_avif=s.include_avif)
         if not pages:
             raise ValueError("No images found in source_dir / front_dir.")
         total_found = len(pages)
@@ -150,6 +184,13 @@ def run(s: Settings, log: LogFn, progress: ProgressFn, cancel: threading.Event |
         else:
             L("Crisp: skipped")
 
+        records = None
+        if s.ocr in ("auto", "redo") or (s.normalize_pdf and s.ocr is None):
+            tasks = recognize.image_tasks([Path(cur)/name for name in names])
+            recognized = recognize.collect_lines(tasks, out, L, check_cancel)
+            records = [recognize.page_record(i, recognized[i]) for i in range(1, len(names)+1)]
+            recognize.apply_edits(records, recognize.read_edits(s.corrections))
+            recognize.export(records, out, base)
         if (s.make_single_pdf or s.make_spread_pdf) and s.preview_count == 0:
             encoded = _run_parallel(
                 pdfbuild.encode_page,
@@ -157,10 +198,9 @@ def run(s: Settings, log: LogFn, progress: ProgressFn, cancel: threading.Event |
                  for n in names],
                 workers, "4/4 pdf-encode", progress, cancel,
             )
-            base = s.pdf_basename.strip() or "book"
             if s.make_single_pdf:
                 p = os.path.join(out, f"{base}_single.pdf")
-                n = pdfbuild.build_single_pdf(encoded, p, s.page_width_mm, s.pdf_title, s.pdf_author)
+                n = pdfbuild.build_single_pdf(encoded, p, s.page_width_mm, s.pdf_title, s.pdf_author, records)
                 L(f"Single PDF: {p} ({n} pages, {os.path.getsize(p) / 1048576:.2f} MB)")
                 result["pdfs"].append(p)
             if s.make_spread_pdf:
@@ -171,6 +211,7 @@ def run(s: Settings, log: LogFn, progress: ProgressFn, cancel: threading.Event |
                     rtl=s.spread_rtl,
                     title=s.pdf_title,
                     author=s.pdf_author,
+                    records=records,
                 )
                 L(f"Spread 2in1 PDF: {p} ({n} spreads, {os.path.getsize(p) / 1048576:.2f} MB)")
                 result["pdfs"].append(p)

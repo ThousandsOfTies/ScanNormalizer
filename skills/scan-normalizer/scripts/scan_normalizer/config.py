@@ -14,6 +14,12 @@ class Settings:
     front_dir: str = ""           # Optional front-matter folder (cover, title, TOC)
     output_dir: str = ""          # Output directory for intermediate folders and PDFs
     include_avif: bool = False    # Exclude .avif by default (often duplicate cover downloads)
+    ocr: str | None = None        # default auto for PDFs, off for image folders
+    ocr_dpi: int = 200
+    ocr_split: str = "auto"
+    pages: str = ""
+    normalize_pdf: bool = False
+    corrections: str = ""
 
     # --- Pipeline steps ---
     do_dewarp: bool = True        # 2D tilt and page-curvature correction

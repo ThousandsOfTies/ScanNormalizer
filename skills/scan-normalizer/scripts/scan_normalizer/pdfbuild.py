@@ -11,6 +11,7 @@ from PIL import Image
 import pymupdf
 
 from .imageutil import is_color_image
+from .pdfocr import overlay
 
 WHITE_SNAP = 247
 BLANK_LEVEL = 247
@@ -91,13 +92,25 @@ def _finish(doc, out_path: str, title: str, author: str) -> None:
     doc.close()
 
 
-def build_single_pdf(encoded, out_path: str, page_width_mm: float, title: str = "", author: str = "") -> int:
+def _place(page, rect, item, record):
+    if item is None or item[1] is None:
+        return
+    page.insert_image(rect, stream=item[1], keep_proportion=True)
+    if record:
+        # Match the centered image, including the margins of nonstandard pages.
+        with Image.open(io.BytesIO(item[1])) as im:
+            factor = min(rect.width / im.width, rect.height / im.height)
+            dx = (rect.width - im.width * factor)/2
+            dy = (rect.height - im.height * factor)/2
+        overlay(page, record["lines"], rect + (dx, dy, -dx, -dy))
+
+
+def build_single_pdf(encoded, out_path: str, page_width_mm: float, title: str = "", author: str = "", records=None) -> int:
     pw, ph = _page_size_pt(encoded, page_width_mm)
     doc = pymupdf.open()
-    for _, stream, _ in encoded:
+    for i, item in enumerate(encoded):
         page = doc.new_page(width=pw, height=ph)
-        if stream is not None:
-            page.insert_image(page.rect, stream=stream, keep_proportion=True)
+        _place(page, page.rect, item, records[i] if records else None)
     n = doc.page_count
     _finish(doc, out_path, title, author)
     return n
@@ -111,6 +124,7 @@ def build_spread_pdf(
     rtl: bool = False,
     title: str = "",
     author: str = "",
+    records=None,
 ) -> int:
     """Build 2-in-1 spread PDF.
 
@@ -118,7 +132,7 @@ def build_spread_pdf(
     RTL (rtl=True): pair (p0, p1) -> p0 on right, p1 on left (vertical Japanese books).
     """
     pw, ph = _page_size_pt(encoded, page_width_mm)
-    items = ([None] if start_right else []) + list(encoded)
+    items = ([None] if start_right else []) + list(enumerate(encoded))
     left = pymupdf.Rect(0, 0, pw, ph)
     right = pymupdf.Rect(pw, 0, 2 * pw, ph)
     doc = pymupdf.open()
@@ -128,8 +142,9 @@ def build_spread_pdf(
         second = items[i + 1] if i + 1 < len(items) else None
         slots = ((right, first), (left, second)) if rtl else ((left, first), (right, second))
         for rect, item in slots:
-            if item is not None and item[1] is not None:
-                page.insert_image(rect, stream=item[1], keep_proportion=True)
+            if item is not None:
+                index, data = item
+                _place(page, rect, data, records[index] if records else None)
     n = doc.page_count
     _finish(doc, out_path, title, author)
     return n
