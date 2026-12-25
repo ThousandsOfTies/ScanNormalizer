@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import json
 from pathlib import Path
 import tempfile
 
 from PIL import Image
 import pymupdf as pdf
 
-from . import recognize
+from . import layout, recognize, review
 
 
 def select_pages(spec, total, preview=0):
@@ -29,19 +30,11 @@ def select_pages(spec, total, preview=0):
 
 
 def is_spread(page):
-    r = page.rect
-    if r.width <= r.height:
-        return False
-    rects = [pdf.Rect(i["bbox"]) * page.rotation_matrix for i in page.get_image_info()]
-    large = sorted((b for b in rects if b.height >= .8*r.height and b.width >= .38*r.width),
-                   key=lambda b: b.x0)
-    return len(large) == 2 and abs(large[0].x1-r.width/2) < .05*r.width and abs(large[1].x0-r.width/2) < .05*r.width
+    return layout.plan(page, "auto")[1] is not None
 
 
 def _regions(page, mode):
-    if mode in ("ltr", "rtl") or (mode == "auto" and is_spread(page)):
-        return [(0, 0, .5, 1), (.5, 0, .5, 1)]
-    return [(0, 0, 1, 1)]
+    return layout.regions(layout.plan(page, mode)[1])
 
 
 def rasterize(s, out, cancel):
@@ -65,21 +58,53 @@ def rasterize(s, out, cancel):
         return images
 
 
-def _tasks(doc, numbers, s, existing):
+def _plans(doc, numbers, s, rules, existing, cancel):
+    plans = {}
+    selected = set(select_pages(s.reprocess, len(doc))) if s.reprocess else None
     for i, n in enumerate(numbers):
+        cancel()
         page = doc[i]
+        opts = rules.get(n, {})
         text = page.get_text()
+        if selected is not None and n not in selected:
+            existing[n] = dict(page=n, status="preserved", text=text, lines=[])
+            continue
         if text.strip():
-            # Visible text (including diagrams with labels) is never stripped.
-            spans = page.get_texttrace() if s.ocr == "redo" else []
+            redo = opts.get("redo", selected is not None or s.ocr == "redo")
+            spans = page.get_texttrace() if redo else []
             if not spans or any(t["type"] != 3 for t in spans):
                 existing[n] = dict(page=n, status="existing", text=text, lines=[])
                 continue
-        for region in _regions(page, s.ocr_split):
+        mode = opts.get("split", s.ocr_split)
+        split, cut, reason = layout.plan(page, mode, opts.get("cut"))
+        plans[n] = dict(split=split, cut=cut, reason=reason, dpi=opts.get("dpi", s.ocr_dpi))
+
+    # A sparse half or cover may not have a distinct whitespace band.
+    # Require several matching spreads of the same size and a clear center.
+    positions = {n: i for i, n in enumerate(numbers)}
+    for i, n in enumerate(numbers):
+        if n not in plans or plans[n]["reason"] != "single":
+            continue
+        page = doc[i]
+        if page.rect.width <= page.rect.height:
+            continue
+        nearby = [plans[k] for k in range(n-4, n+5) if k in plans and k != n
+                  and plans[k]["reason"] in ("images", "gutter") and doc[positions[k]].rect == page.rect]
+        if sum(x["cut"] == .5 for x in nearby) >= 3 and layout.clear_center(page):
+            plans[n].update(split="ltr", cut=.5, reason="neighbors")
+    return plans
+
+
+def _tasks(doc, numbers, plans):
+    for i, n in enumerate(numbers):
+        if n not in plans:
+            continue
+        page = doc[i]
+        for region in layout.regions(plans[n]["cut"]):
             x, y, w, h = region
             area = page.rect
             clip = pdf.Rect(x*area.width, y*area.height, (x+w)*area.width, (y+h)*area.height)
-            scale = min(s.ocr_dpi/72, 5200/max(clip.width, clip.height))
+            scale = min(plans[n]["dpi"]/72, 5200/max(clip.width, clip.height))
             pix = page.get_pixmap(matrix=pdf.Matrix(scale, scale), clip=clip, annots=False)
             yield n, region, Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
 
@@ -157,14 +182,23 @@ def run_pdf(s, out, base, log, cancel):
     with pdf.open(src) as doc:
         if doc.needs_pass or not doc.is_pdf or doc.get_sigflags() > 0:
             raise ValueError("Use an unlocked, unsigned PDF")
+        digest = layout.fingerprint(src)
+        rules = layout.page_settings(s.page_settings, digest, len(doc), select_pages)
         numbers = select_pages(s.pages, len(doc), s.preview_count)
         if len(numbers) != len(doc):
             doc.select([n-1 for n in numbers])
         existing = {}
         edits = recognize.read_edits(s.corrections)
-        new = recognize.collect_lines(_tasks(doc, numbers, s, existing), out, log, cancel)
-        records = [existing[n] if n in existing else recognize.page_record(n, new[n], s.ocr_split == "rtl")
-                   for n in numbers]
+        plans = _plans(doc, numbers, s, rules, existing, cancel)
+        new = recognize.collect_lines(_tasks(doc, numbers, plans), out, log, cancel, s.ocr_worker)
+        records = []
+        for n in numbers:
+            if n in existing:
+                records.append(existing[n])
+            else:
+                row = recognize.page_record(n, new[n], plans[n]["split"] == "rtl")
+                row["layout"] = plans[n]
+                records.append(row)
         recognize.apply_edits(records, edits)
         for i, row in enumerate(records):
             cancel()
@@ -182,12 +216,17 @@ def run_pdf(s, out, base, log, cancel):
                 overlay(page, row["lines"])
                 if before != page.get_pixmap(annots=False).digest or not page.get_text().strip():
                     raise ValueError(f"Rendering or text verification failed on page {n}")
-        recognize.export(records, out, base)
+        template = Path(out)/f"{base}_pages.json"
+        if not template.exists():
+            with template.open("x", encoding="utf8") as fp:
+                json.dump({"source_sha256": digest, "pages": rules}, fp, indent=2)
+        flagged = review.build(records, out, base, s.review_limit, doc=doc)
+        recognize.export(records, out, base, digest)
+        log(f"OCR review: {len(flagged)} of {len(records)} pages flagged")
         outputs = []
         if not s.preview_count:
             cancel()
             _save(doc, dest)
             outputs.append(str(dest))
         log(f"OCR: {len(numbers)} pages, preserved {len(existing)} existing pages. Output: {out}")
-        return dict(pdfs=outputs, flagged=[r["page"] for r in records if r["status"] in ("empty", "kept_empty")],
-                    final_dir=str(out))
+        return dict(pdfs=outputs, flagged=flagged, final_dir=str(out))

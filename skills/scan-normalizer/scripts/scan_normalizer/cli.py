@@ -17,7 +17,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ocr", nargs="?", const="auto", choices=["off", "auto", "redo"],
                     help="Recognize images, skip existing text, or redo invisible OCR (PDF default: auto)")
     ap.add_argument("--ocr-dpi", type=int, help="Rendering DPI for PDF OCR (default: 200)")
-    ap.add_argument("--corrections", help="JSON list of [page, unique original substring, replacement] edits")
+    ap.add_argument("--corrections", help="JSON edits: [page, original, replacement] or [page, line, original, replacement]")
+    ap.add_argument("--reprocess", help="Redo OCR on specified PDF pages, keep all other pages unchanged")
+    ap.add_argument("--page-settings", help="PDF page ranges with split, cut, dpi and redo overrides (JSON)")
+    ap.add_argument("--review-limit", type=int, help="Max review thumbnails (default 24, 0 for CSV only)")
+    ap.add_argument("--ocr-worker", action="store_true", help="Reuse CPU models between OCR batches within this job")
+    ap.add_argument("--protect-figures", action="store_true", help="Protect diagrams and photos during image enhancement")
+    ap.add_argument("--safe-dewarp", action="store_true", help="Use tilt only when the detected curvature is unreliable")
     ap.add_argument("--ocr-split", choices=["auto", "off", "ltr", "rtl"],
                     help="Read a PDF spread as separate halves in the chosen order")
     ap.add_argument("--pages", help="PDF input pages, 1-based. Example: 2,4-7. Output only these pages.")
@@ -44,13 +50,16 @@ def main(argv: list[str] | None = None) -> int:
 
     s = Settings.from_json(a.settings) if a.settings else Settings()
     for key in (
-        "source_dir", "front_dir", "output_dir", "preview_count", "crisp_mode",
+        "reprocess", "page_settings", "review_limit", "source_dir", "front_dir", "output_dir", "preview_count", "crisp_mode",
         "pdf_dpi", "pdf_gray_levels", "page_width_mm", "pdf_basename",
         "pdf_title", "pdf_author", "workers", "ocr", "ocr_dpi", "ocr_split", "pages", "corrections",
     ):
         val = getattr(a, key)
         if val is not None:
             setattr(s, key, val)
+    for key in ("ocr_worker", "protect_figures", "safe_dewarp"):
+        if getattr(a, key):
+            setattr(s, key, True)
     if a.include_avif:
         s.include_avif = True
     if a.normalize_pdf:

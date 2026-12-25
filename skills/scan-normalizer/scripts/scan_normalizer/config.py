@@ -20,6 +20,12 @@ class Settings:
     pages: str = ""
     normalize_pdf: bool = False
     corrections: str = ""
+    page_settings: str = ""
+    reprocess: str = ""
+    review_limit: int = 24
+    ocr_worker: bool = False
+    protect_figures: bool = False
+    safe_dewarp: bool = False
 
     # --- Pipeline steps ---
     do_dewarp: bool = True        # 2D tilt and page-curvature correction

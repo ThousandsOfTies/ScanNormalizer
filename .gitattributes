@@ -1,0 +1,2 @@
+skills/scan-normalizer/scripts/launch.sh text eol=lf
+skills/scan-normalizer/scripts/launch.cmd text eol=crlf

@@ -20,3 +20,9 @@ _ocr_cache/
 *_ocr.json
 *_ocr.txt
 *_review.csv
+*_review.html
+*_pages.json
+
+# Public README examples only
+!/docs/images/moon-before.png
+!/docs/images/moon-after.jpg

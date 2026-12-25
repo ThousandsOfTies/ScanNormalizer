@@ -12,7 +12,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import collect, dewarp, enhance, pdfbuild, pdfocr, recognize
+from . import collect, dewarp, enhance, pdfbuild, pdfocr, recognize, review
 from .config import Settings
 from .imageutil import copy_as_jpeg
 
@@ -66,6 +66,16 @@ def validate(s: Settings) -> list[str]:
         errors.append("Corrections require OCR")
     if (not is_pdf or s.normalize_pdf) and s.ocr_split not in ("auto", "off"):
         errors.append("Forced spread splitting is available only in PDF preservation mode")
+    if s.protect_figures and s.crisp_mode == "off":
+        errors.append("--protect-figures requires --crisp A or B")
+    if s.reprocess and (not is_pdf or s.normalize_pdf or s.pages or s.preview_count or not s.reprocess.strip()):
+        errors.append("--reprocess requires a complete input PDF without --pages, --preview or --normalize-pdf")
+    if s.page_settings and (s.normalize_pdf or not is_pdf):
+        errors.append("--page-settings requires PDF preservation mode")
+    if type(s.review_limit) is not int or s.review_limit < 0:
+        errors.append("--review-limit must be a non-negative integer")
+    if is_pdf and not s.normalize_pdf and (s.protect_figures or s.safe_dewarp):
+        errors.append("Image correction options on PDFs require --normalize-pdf")
     if s.front_dir and not os.path.isdir(s.front_dir):
         errors.append(f"front_dir not found: {s.front_dir}")
     if not s.output_dir:
@@ -149,7 +159,7 @@ def run(s: Settings, log: LogFn, progress: ProgressFn, cancel: threading.Event |
             os.makedirs(d2, exist_ok=True)
             stats = _run_parallel(
                 dewarp.process_page,
-                [(os.path.join(cur, n), os.path.join(d2, n), s.jpeg_quality) for n in names],
+                [(os.path.join(cur, n), os.path.join(d2, n), s.jpeg_quality, s.safe_dewarp) for n in names],
                 workers, "2/4 dewarp", progress, cancel,
             )
             with open(os.path.join(d2, "_dewarp_stats.csv"), "w", newline="", encoding="utf-8-sig") as f:
@@ -171,15 +181,18 @@ def run(s: Settings, log: LogFn, progress: ProgressFn, cancel: threading.Event |
         if s.crisp_mode != "off":
             d3 = os.path.join(out, "03_crisp")
             os.makedirs(d3, exist_ok=True)
+            outputs = [Path(n).stem + ".png" for n in names] if s.protect_figures else names
             res = _run_parallel(
                 enhance.process_page,
-                [(os.path.join(cur, n), os.path.join(d3, n), s.crisp_mode, s.jpeg_quality) for n in names],
+                [(os.path.join(cur, n), os.path.join(d3, dest), s.crisp_mode, s.jpeg_quality, s.protect_figures)
+                 for n, dest in zip(names, outputs)],
                 workers, "3/4 crisp", progress, cancel,
             )
             counts = {}
             for r in res:
                 counts[r] = counts.get(r, 0) + 1
             L(f"Crisp ({s.crisp_mode}) done: {counts}")
+            names = outputs
             cur = d3
         else:
             L("Crisp: skipped")
@@ -187,10 +200,13 @@ def run(s: Settings, log: LogFn, progress: ProgressFn, cancel: threading.Event |
         records = None
         if s.ocr in ("auto", "redo") or (s.normalize_pdf and s.ocr is None):
             tasks = recognize.image_tasks([Path(cur)/name for name in names])
-            recognized = recognize.collect_lines(tasks, out, L, check_cancel)
+            recognized = recognize.collect_lines(tasks, out, L, check_cancel, s.ocr_worker)
             records = [recognize.page_record(i, recognized[i]) for i in range(1, len(names)+1)]
             recognize.apply_edits(records, recognize.read_edits(s.corrections))
+            result["ocr_flagged"] = review.build(records, out, base, s.review_limit,
+                                                   images=[Path(cur)/n for n in names])
             recognize.export(records, out, base)
+            L(f"OCR review: {len(result['ocr_flagged'])} of {len(records)} pages flagged")
         if (s.make_single_pdf or s.make_spread_pdf) and s.preview_count == 0:
             encoded = _run_parallel(
                 pdfbuild.encode_page,

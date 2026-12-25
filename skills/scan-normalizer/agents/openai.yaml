@@ -1,6 +1,6 @@
 interface:
   display_name: "ScanNormalizer"
-  short_description: "書籍画像の補正・PDFの日本語OCR・検索可能なPDF作成と精度比較"
+  short_description: "書籍画像の補正・PDFのOCR・読み順の確認・検索可能なPDF作成と精度比較"
   default_prompt: "$scan-normalizer で指定したPDFや書籍画像をローカルで文字認識し、原本を残して検索できるPDFを作成してください。"
 policy:
   allow_implicit_invocation: true

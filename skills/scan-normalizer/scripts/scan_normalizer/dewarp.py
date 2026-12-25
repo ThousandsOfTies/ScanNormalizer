@@ -136,7 +136,7 @@ def legendre_basis(u: np.ndarray):
     return u, 0.5 * (3.0 * u ** 2 - 1.0), 0.5 * (5.0 * u ** 3 - 3.0 * u)
 
 
-def estimate_warp(im_gray: Image.Image):
+def estimate_warp(im_gray: Image.Image, safe=False):
     w0, h0 = im_gray.size
     s = ANALYSIS_SCALE
     small = np.asarray(im_gray.resize((w0 // s, h0 // s), Image.Resampling.BOX), dtype=np.float32)
@@ -219,6 +219,19 @@ def estimate_warp(im_gray: Image.Image):
     pre = float(np.sqrt(np.average(Y ** 2, weights=wc)))
     post = float(np.sqrt(np.average((Y - X @ theta) ** 2, weights=wc)))
 
+    if safe:
+        # Compare the fitted surface with pure tilt using the same robust
+        # weights. Reject a curve supported only by a few lines or a small area.
+        a = X[:, 0]
+        tilt = float(np.dot(wc*a, Y) / (np.dot(wc*a, a) + .05))
+        flat = float(np.sqrt(np.average((Y - tilt*a)**2, weights=wc)))
+        if n < 6 or u_span < .65 or v_span < .35 or flat-post < max(.35, .15*flat):
+            theta[:] = 0
+            theta[0] = np.clip(tilt, -THETA_CLAMP, THETA_CLAMP)
+            post = float(np.sqrt(np.average((Y - theta[0]*a)**2, weights=wc)))
+        if n < 3 or pre-post < max(.15, .05*pre) or np.max(np.abs(theta)) >= THETA_CLAMP:
+            return np.zeros(6), 0.0, n, pre, pre
+
     c1 = -theta[0] * (h0 / w0)
     v_slope, v_weight = detect_vertical_rule_slope(ink, s, h0)
     if v_slope is not None and v_weight > 2000.0:
@@ -278,7 +291,7 @@ def warp_image(im: Image.Image, theta, c1) -> Image.Image:
     )
 
 
-def process_page(src: str, dst: str, jpeg_quality: int = 92) -> dict:
+def process_page(src: str, dst: str, jpeg_quality: int = 92, safe=False) -> dict:
     stat = {
         "name": dst.replace("\\", "/").rsplit("/", 1)[-1],
         "status": "",
@@ -287,14 +300,19 @@ def process_page(src: str, dst: str, jpeg_quality: int = 92) -> dict:
         "rms_after": 0.0,
         "tilt_px": 0.0,
         "curve": "",
+        "model": "unchanged",
     }
     with Image.open(src) as im:
         im.load()
+        if min(im.size) < 64:
+            shutil.copy2(src, dst)
+            stat["status"] = "small_copy"
+            return stat
         if is_color_image(im):
             shutil.copy2(src, dst)
             stat["status"] = "color_copy"
             return stat
-        theta, c1, n, pre, post = estimate_warp(im.convert("L"))
+        theta, c1, n, pre, post = estimate_warp(im.convert("L"), safe)
         stat.update(
             lines=n,
             rms_before=round(pre, 2),
@@ -306,6 +324,7 @@ def process_page(src: str, dst: str, jpeg_quality: int = 92) -> dict:
             shutil.copy2(src, dst)
             stat["status"] = "copy_no_change"
             return stat
+        stat["model"] = "tilt" if np.max(np.abs(theta[1:])) < NEGLIGIBLE_PX else "curve"
         out = warp_image(im, theta, c1)
         out.save(dst, format="JPEG", **jpeg_save_kwargs(im, jpeg_quality))
     stat["status"] = "dewarped"
